@@ -6,8 +6,8 @@
  * (Kiosko 0.2.12 on): several accounts or organisations, each with its
  * token and its own rate limit, and each tile picks one.
  */
-import { defineSource, definePlugin, defineWidget, drawEmpty, listLayout, listOptions, t, type Box, type Graphics, type RenderContext } from '@kiosko/sdk';
-import { drawLines } from './draw.ts';
+import { defineSource, definePlugin, defineWidget, drawEmpty, listOptions, t, type Box, type Graphics, type RenderContext } from '@kiosko/sdk';
+import { drawLines, listColumns } from './draw.ts';
 import { demoGitHub, latestRuns, prLook, pullItems, readGitHub, runItems, runLook, runMs, shortRef, type GitHubData } from './github.ts';
 
 export * from './github.ts';
@@ -169,14 +169,14 @@ export const actions = defineWidget({
     const { colors } = theme;
     const list = runItems(data.runs, options);
     if (!list.length) return drawEmpty(g, { ...ctx, box }, tr({ en: 'No recent workflow runs', es: 'Sin ejecuciones recientes', de: 'Keine aktuellen Workflow-Läufe', 'zh-Hant': '沒有近期的工作流程執行', 'zh-Hans': '没有近期的工作流运行' }));
-    const plan = listLayout(box, list.length, options, {
+    const columns = listColumns(box, list.length, options, {
       sizes: { 'one-line': { min: 22, max: Math.max(22, Math.min(46, box.w / 10)) }, detailed: { min: 40, max: Math.max(40, Math.min(80, box.w / 5)) } },
       // Tall tiles with room: two lines per run (workflow · branch; status, repo, actor, time).
       auto: (b, n) => (b.h >= b.w * 0.7 && b.h / n >= 50 ? 'detailed' : 'one-line'),
       minRows: 3,
     });
     const lasted = (ms: number | null) => (ms === null ? '' : fmt.duration(ms, { seconds: true }));
-    drawLines(g, { ...ctx, box }, plan, list.map((r) => {
+    const lines = list.map((r) => {
       const look = runLook(r.status, colors);
       const running = r.status === 'in_progress';
       const label = tr(look.label);
@@ -190,7 +190,8 @@ export const actions = defineWidget({
         ...(running ? { statusWidth: `${label} 59 min` } : {}),
         meta: ` · ${r.actor}${running || r.status === 'queued' ? '' : ` · ${lasted(runMs(r, now))}`}`,
       };
-    }), { dots: true });
+    });
+    for (const c of columns) drawLines(g, { ...ctx, box: c.box }, c.plan, lines.slice(c.from), { dots: true });
   },
   demo,
 });
@@ -233,13 +234,13 @@ export const reviews = defineWidget({
     const { colors } = theme;
     const list = pullItems(data, options);
     if (!list.length) return drawEmpty(g, { ...ctx, box }, tr({ en: 'Nothing to review', es: 'Nada que revisar', de: 'Nichts zu reviewen', 'zh-Hant': '沒有要審查的', 'zh-Hans': '没有待审查的' }));
-    const plan = listLayout(box, list.length, options, {
+    const columns = listColumns(box, list.length, options, {
       sizes: { 'one-line': { min: 22, max: Math.max(22, Math.min(46, box.w / 10)) }, detailed: { min: 40, max: Math.max(40, Math.min(84, box.w / 5.5)) } },
       // Two lines (whose, how long) while every row gets room for them; one line when that shows more of the list.
       auto: (b, n) => (b.h / Math.max(1, n) >= 40 ? 'detailed' : 'one-line'),
       minRows: 2,
     });
-    drawLines(g, { ...ctx, box }, plan, list.map(({ p, mine }) => {
+    const lines = list.map(({ p, mine }) => {
       const look = prLook(p, colors);
       const waited = fmt.ago(p.createdAt, { suffix: false });
       return {
@@ -251,7 +252,8 @@ export const reviews = defineWidget({
         meta: ` · ${mine ? tr({ en: 'yours', es: 'tuya', de: 'deiner', 'zh-Hant': '你的', 'zh-Hans': '你的' }) : p.author} · ${waited}`,
         aside: waited,
       };
-    }), { dots: false });
+    });
+    for (const c of columns) drawLines(g, { ...ctx, box: c.box }, c.plan, lines.slice(c.from), { dots: false });
   },
   demo,
 });
@@ -290,15 +292,24 @@ export const inbox = defineWidget({
       // A token that can't read notifications (fine-grained ones can't) gets two numbers, not a permanent "–".
       ...(data.notifications === null ? [] : [{ n: data.notifications, label: tr({ en: 'unread', es: 'sin leer', de: 'ungelesen', 'zh-Hant': '未讀', 'zh-Hans': '未读' }), color: colors.info }]),
     ];
-    const w = box.w / cells.length;
-    const ls = Math.round(Math.min(box.h * 0.2, w * 0.18));
-    const ns = Math.round(Math.min(box.h - ls * 1.6, w * 0.55));
+    // Side by side, or one over another in a tile so tall that the numbers get bigger that way.
+    const sizes = (w: number, h: number) => {
+      const label = Math.round(Math.min(h * 0.2, w * 0.18));
+      return { w, h, label, number: Math.round(Math.min(h - label * 1.6, w * 0.8)) };
+    };
+    const across = sizes(box.w / cells.length, box.h);
+    const down = sizes(box.w, box.h / cells.length);
+    const stacked = down.number > across.number;
+    const { w, h, label: ls, number } = stacked ? down : across;
+    const text = (n: number) => (n > 99 ? '99+' : String(n));
+    // All the numbers as big as the widest allows.
+    const ns = Math.min(...cells.map((c) => kit.fitSize(g, text(c.n), w * 0.9, { size: number, family: fonts.sansBold }, 8)));
+    const top = (h - ns - ls * 1.6) / 2;
     cells.forEach((c, i) => {
-      const cx = box.x + w * i + w / 2;
-      const n = c.n > 99 ? '99+' : String(c.n);
-      const lit = c.n > 0;
-      kit.drawTracked(g, n, cx, box.y + ns * 0.9, { size: ns, family: fonts.sansBold, color: lit ? c.color : colors.inkFaint, align: 'center' });
-      kit.drawTracked(g, kit.truncate(g, c.label, w - 4, { size: ls, family: fonts.sans }), cx, box.y + ns * 0.9 + ls * 1.4, { size: ls, family: fonts.sans, color: colors.inkDim, align: 'center' });
+      const cx = box.x + (stacked ? 0 : w * i) + w / 2;
+      const base = box.y + (stacked ? h * i : 0) + top + ns * 0.9;
+      kit.drawTracked(g, text(c.n), cx, base, { size: ns, family: fonts.sansBold, color: c.n > 0 ? c.color : colors.inkFaint, align: 'center' });
+      kit.drawTracked(g, kit.truncate(g, c.label, w - 4, { size: ls, family: fonts.sans }), cx, base + ls * 1.4, { size: ls, family: fonts.sans, color: colors.inkDim, align: 'center' });
     });
   },
   demo,
@@ -307,7 +318,7 @@ export const inbox = defineWidget({
 export default definePlugin({
   id: 'github',
   name: { en: 'GitHub', es: 'GitHub', de: 'GitHub', 'zh-Hant': 'GitHub', 'zh-Hans': 'GitHub' },
-  version: '0.3.1',
+  version: '0.3.2',
   languages: ['en', 'es', 'de', 'zh-Hant', 'zh-Hans'],
   sdk: '^0.2.0',
   permissions: { network: ['api.github.com', 'user'], exec: ['gh'] },

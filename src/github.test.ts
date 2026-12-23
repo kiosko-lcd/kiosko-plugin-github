@@ -8,6 +8,7 @@ import {
   demoGitHub, endpoints, hostName, inRepos, latestRuns, MAX_NOTIFICATIONS, nextLink, parseRuns, parseViewer, prLook, pullItems, queryVariables, readGitHub, resetState, runItems, runLook, runMs, runStatus, shortRef,
   type Connection, type Deps, type GitHubData,
 } from './github.ts';
+import { listColumns } from './draw.ts';
 import plugin, { actions, inbox, reviews } from './index.ts';
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
@@ -320,4 +321,35 @@ test('plugin: every widget reads the shared source, has demo data and paints eve
       for (const d of states) for (const options of [{}, { rows: 3 }, { layout: 'detailed' }, { layout: 'one-line' }]) texts(w, options, d, size, 'es');
     }
   }
+});
+
+test('a tile much wider than tall: two columns when that makes the rows taller or shows more; "+N more" under the second', () => {
+  const spec = { sizes: { 'one-line': { min: 22, max: 46 }, detailed: { min: 40, max: 84 } }, auto: (b: { h: number }, n: number) => (b.h / n >= 40 ? 'detailed' as const : 'one-line' as const) };
+  const bar = { x: 0, y: 0, w: 1880, h: 400 };
+  const [left, right] = listColumns(bar, 6, {}, spec);
+  assert.deepEqual([left!.plan.shown, right!.plan.shown, right!.from], [3, 3, 3]);
+  assert.ok(right!.plan.rows[0]!.x >= left!.box.x + left!.box.w && right!.box.x + right!.box.w <= bar.w + 0.01);
+  const many = listColumns(bar, 60, {}, spec);
+  assert.equal(many[0]!.plan.more, null);
+  assert.equal(many[0]!.plan.shown + many[1]!.plan.shown + many[1]!.plan.hidden, 60);
+  assert.ok(many[1]!.plan.more);
+  assert.equal(listColumns(bar, 2, {}, spec).length, 1, 'few items: one column, as tall');
+  assert.equal(listColumns(bar, 6, { rows: 4 }, spec).length, 1, 'rows set by the user');
+  assert.equal(listColumns({ ...bar, w: 600 }, 6, {}, spec).length, 1);
+});
+
+test('inbox: side by side in a wide tile, one over another in a tall one, never past the edges', () => {
+  const at = (size: { w: number; h: number }, d = data) => {
+    const out: { text: string; x: number; y: number; w: number }[] = [];
+    const spy = { ...kit, drawTracked: (...a: Parameters<typeof kit.drawTracked>) => { const w = kit.drawTracked(...a); out.push({ text: a[1], x: a[2], y: a[3], w }); return w; } };
+    const g = createCanvas(size.w, size.h).getContext('2d');
+    inbox.render(g, { ...createBaseContext({ now: NOW, locale: 'en' }), options: {}, data: undefined, sources: { 'github/activity': d }, working: true, box: { x: 0, y: 0, ...size }, theme: DEFAULT_THEME, fonts: DEFAULT_THEME.fonts, kit: spy, preview: false } as never);
+    return out;
+  };
+  const wide = at({ w: 440, h: 400 }).filter((_, i) => i % 2 === 0);
+  assert.equal(new Set(wide.map((c) => c.y)).size, 1);
+  assert.ok(wide[0]!.y > 200, 'centred, not at the top');
+  const tall = at({ w: 430, h: 1880 }).filter((_, i) => i % 2 === 0);
+  assert.equal(new Set(tall.map((c) => c.x)).size, 1);
+  for (const c of at({ w: 300, h: 300 }, { ...data, notifications: 100 })) assert.ok(c.x - c.w / 2 >= 0 && c.x + c.w / 2 <= 300, c.text);
 });
